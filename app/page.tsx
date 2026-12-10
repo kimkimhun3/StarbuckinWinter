@@ -2,32 +2,23 @@
 
 import Hero from '@/components/Hero/Hero'
 import IntroSection from '@/components/Sections/IntroSection'
-import JourneyTimeline from '@/components/Sections/JourneyTimeline'
 import HousesSection from '@/components/Sections/HousesSection'
-import SeasonalJourneys from '@/components/Sections/SeasonalJourneys'
-import JapanMap from '@/components/Sections/JapanMap'
 import ProfilesSection from '@/components/Sections/ProfilesSection'
-import LandscapeSection from '@/components/Sections/LandscapeSection'
-import MagazineSection from '@/components/Sections/MagazineSection'
+import MomentSection from '@/components/Sections/MomentSection'
+import RandomMessageSection from '@/components/Sections/RandomMessageSection'
 import SchoolSection from '@/components/Sections/SchoolSection'
 import Footer from '@/components/Sections/Footer'
-import WavyLineDividerAdvanced from '@/components/Hero/Wavylinedivideradvanced'
-import LoadingScreen from '@/components/UI/LoadingScreen'
 import '@/styles/globals.css'
 
 export default function HomePage() {
   return (
-    <main className="bg-paper dark:bg-midnight">
-      {/* <LoadingScreen /> */}
+    <main className="bg-[#F5F1E8]">
       <Hero />
-      <IntroSection />
-      <JourneyTimeline />
       <HousesSection />
-      <SeasonalJourneys />
-      <JapanMap />
+      <IntroSection />
       <ProfilesSection />
-      {/* <LandscapeSection /> */}
-      <MagazineSection />
+      <MomentSection />
+      <RandomMessageSection />
       <SchoolSection />
       <Footer />
     </main>

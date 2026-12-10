@@ -114,18 +114,26 @@ export default function Hero() {
             className="absolute right-[-7%] top-[15%] w-[35%] h-[55vh] md:h-[50vh] lg:h-[55vh] overflow-hidden shadow-2xl"
             style={{ transform: `translateY(${scrollY * 0.04}px)` }}
           >
-            {rightImages.map((img, i) => (
-              <img
-                key={img.src}
-                src={img.src}
-                alt={img.alt}
-                loading={i === 0 ? 'eager' : 'lazy'}
-                className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ${
-                  i === rightIdx ? 'opacity-100' : 'opacity-0'
-                }${i === 0 ? ' animate-fadeInRight' : ''}`}
-                style={i === 0 ? { animationDelay: '1.2s', animationFillMode: 'forwards' } : undefined}
-              />
-            ))}
+            {/* Image 3 - First set */}
+            <img
+              src="https://www.orion-ski.jp/magazine/wp-content/uploads/2020/03/20030701.jpg"
+              alt="Mt. Fuji landscape"
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ${
+                rightImageSet === 0 ? 'opacity-100' : 'opacity-0'
+              } animate-fadeInRight`}
+              style={{ 
+                animationDelay: '0.6s',
+                animationFillMode: 'forwards'
+              }}
+            />
+            {/* Image 6 - Second set */}
+            <img
+              src="https://images5.alphacoders.com/109/1094882.jpg"
+              alt="Hokkaido in winter"
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ${
+                rightImageSet === 1 ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
           </div>
 
         </div>
