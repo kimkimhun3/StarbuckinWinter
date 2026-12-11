@@ -585,6 +585,80 @@ export const MOUNTAINS: Mountain[] = [
     lat: 31.1858, lng: 130.5281, elevation: 924,
     range: 'Kyushu Volcanic Zone'
   },
+
+  // ── Additional Kanto / Tohoku / Echigo peaks ─────────────────────
+  {
+    id: 'myogisan',
+    name: 'Myogisan',
+    nameJP: '妙義山',
+    altNames: ['myogi', 'myogisan', 'myougi', 'myougisan'],
+    prefectures: ['Gunma'],
+    lat: 36.2953, lng: 138.7469, elevation: 1104,
+    range: 'Jōmō Sanzan'
+  },
+  {
+    id: 'akagisan',
+    name: 'Akagisan',
+    nameJP: '赤城山',
+    altNames: ['akagi', 'akagisan', 'akagiyama'],
+    prefectures: ['Gunma'],
+    lat: 36.5603, lng: 139.1931, elevation: 1828,
+    range: 'Jōmō Sanzan'
+  },
+  {
+    id: 'harunasan',
+    name: 'Harunasan',
+    nameJP: '榛名山',
+    altNames: ['haruna', 'harunasan'],
+    prefectures: ['Gunma'],
+    lat: 36.4772, lng: 138.8508, elevation: 1449,
+    range: 'Jōmō Sanzan'
+  },
+  {
+    id: 'kurikomayama',
+    name: 'Kurikomayama',
+    nameJP: '栗駒山',
+    altNames: ['kurikoma', 'kurikomayama', 'kurikomasan'],
+    prefectures: ['Miyagi', 'Iwate', 'Akita'],
+    lat: 38.9608, lng: 140.7883, elevation: 1626,
+    range: 'Ōu Mountains'
+  },
+  {
+    id: 'hachimantai',
+    name: 'Hachimantai',
+    nameJP: '八幡平',
+    altNames: ['hachimantai'],
+    prefectures: ['Iwate', 'Akita'],
+    lat: 39.9578, lng: 140.8542, elevation: 1613,
+    range: 'Ōu Mountains'
+  },
+  {
+    id: 'akita-komagatake',
+    name: 'Akita-Komagatake',
+    nameJP: '秋田駒ヶ岳',
+    altNames: ['akita komagatake', 'akitakomagatake', 'akita-komagatake', 'akitakoma'],
+    prefectures: ['Akita', 'Iwate'],
+    lat: 39.7614, lng: 140.7992, elevation: 1637,
+    range: 'Ōu Mountains'
+  },
+  {
+    id: 'hayachinesan',
+    name: 'Hayachinesan',
+    nameJP: '早池峰山',
+    altNames: ['hayachine', 'hayachinesan'],
+    prefectures: ['Iwate'],
+    lat: 39.5583, lng: 141.4886, elevation: 1917,
+    range: 'Kitakami Mountains'
+  },
+  {
+    id: 'myokosan',
+    name: 'Myokosan',
+    nameJP: '妙高山',
+    altNames: ['myoko', 'myokosan', 'myoukou', 'myoukousan'],
+    prefectures: ['Niigata'],
+    lat: 36.8914, lng: 138.1139, elevation: 2454,
+    range: 'Myōkō Volcanoes'
+  },
 ]
 
 /** All prefecture names derived from our mountains (for fast lookup) */

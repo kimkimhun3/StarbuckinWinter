@@ -1,14 +1,13 @@
 'use client'
 
-import { useState, useRef, useCallback, useEffect } from 'react'
-import {
-  ComposableMap,
-  Geographies,
-  Geography,
-  Marker,
-} from 'react-simple-maps'
-import type { MountainAdventure } from '@/lib/mountain-resolver'
-import type { Mountain } from '@/lib/mountain-db'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { geoMercator, geoPath, geoCentroid, type GeoProjection } from 'd3-geo'
+import { interpolateZoom } from 'd3-interpolate'
+import { feature } from 'topojson-client'
+import type { Topology, GeometryCollection } from 'topojson-specification'
+import type { Feature, MultiPolygon, Polygon } from 'geojson'
+import type { MountainAdventure, JourneyMountain } from '@/lib/mountain-resolver'
+import { resolvePrefecture } from '@/lib/prefectures'
 
 interface JapanMapProps {
   adventures: MountainAdventure[]
@@ -19,26 +18,74 @@ interface JapanMapProps {
   onSelectMountain: (id: string | null) => void
 }
 
-const GEO_URL = '/japan.topojson'
+type PrefFeature = Feature<Polygon | MultiPolygon, { nam: string; nam_ja: string; id: number }>
+type View = [number, number, number] // centre x, centre y, visible width (map units)
 
-/**
- * Strip trailing admin suffix (Ken, Fu, To, Do) that follows a space.
- * Only matches at the END so "Fukushima" and "Tochigi" are not mangled.
- */
-function normalizePrefName(nam: string): string {
-  return nam
-    .replace(/\s+(Ken|Fu|To|Do|Prefecture)$/i, '')
-    .trim()
+const W = 800
+const H = 900
+const HOME: View = [W / 2, H / 2, W]
+const INSET = { x: 20, y: 20, w: 170, h: 150 }
+
+let topoPromise: Promise<PrefFeature[]> | null = null
+function loadPrefectures(): Promise<PrefFeature[]> {
+  topoPromise ??= fetch('/japan.topojson')
+    .then(r => r.json())
+    .then((topo: Topology<{ japan: GeometryCollection }>) =>
+      (feature(topo, topo.objects.japan) as unknown as { features: PrefFeature[] }).features
+    )
+  return topoPromise
 }
 
-function uniqueMountainAdventures(adventures: MountainAdventure[]): MountainAdventure[] {
-  const seen = new Map<string, MountainAdventure>()
-  for (const a of adventures) {
-    if (!a.mountain) continue
-    if (!seen.has(a.mountain.id)) seen.set(a.mountain.id, a)
+// Outlying islands (Ogasawara, Amami…) would wreck bounds and centroids, so use the main polygon.
+function mainPolygon(f: PrefFeature, path: ReturnType<typeof geoPath>): Feature<Polygon> {
+  const polys = f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates
+  let best = polys[0]
+  let bestArea = -1
+  for (const coords of polys) {
+    const area = path.area({ type: 'Polygon', coordinates: coords })
+    if (area > bestArea) { bestArea = area; best = coords }
   }
-  return Array.from(seen.values())
+  return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: best } }
 }
+
+function viewToTransform([cx, cy, w]: View) {
+  const k = W / w
+  return { k, tx: W / 2 - cx * k, ty: H / 2 - cy * k }
+}
+
+interface PrefShape {
+  name: string
+  ja: string
+  d: string
+  isOkinawa: boolean
+  target: View
+  anchor: [number, number] // lng/lat used for mountains without coordinates
+}
+
+const PrefPath = memo(function PrefPath({
+  shape, fill, stroke, onEnter, onLeave, onClick,
+}: {
+  shape: PrefShape
+  fill: string
+  stroke: string
+  onEnter: (n: string) => void
+  onLeave: () => void
+  onClick: (n: string) => void
+}) {
+  return (
+    <path
+      d={shape.d}
+      fill={fill}
+      stroke={stroke}
+      strokeWidth={0.8}
+      vectorEffect="non-scaling-stroke"
+      style={{ cursor: 'pointer', transition: 'fill 0.3s ease, stroke 0.3s ease', outline: 'none' }}
+      onMouseEnter={() => onEnter(shape.name)}
+      onMouseLeave={onLeave}
+      onClick={e => { e.stopPropagation(); onClick(shape.name) }}
+    />
+  )
+})
 
 export default function JapanMap({
   adventures,
@@ -49,17 +96,128 @@ export default function JapanMap({
   onSelectMountain,
 }: JapanMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const [features, setFeatures] = useState<PrefFeature[] | null>(null)
   const [hoveredPref, setHoveredPref] = useState<string | null>(null)
   const [hoveredMtId, setHoveredMtId] = useState<string | null>(null)
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 })
   const [isMobile, setIsMobile] = useState(false)
+  const [view, setView] = useState<View>(HOME)
+  const viewRef = useRef<View>(HOME)
+  const animRef = useRef<number | null>(null)
 
   useEffect(() => {
-    setIsMobile(window.innerWidth < 768)
-    const handler = () => setIsMobile(window.innerWidth < 768)
-    window.addEventListener('resize', handler)
-    return () => window.removeEventListener('resize', handler)
+    loadPrefectures().then(setFeatures).catch(() => setFeatures([]))
   }, [])
+
+  useEffect(() => {
+    const update = () => setIsMobile(window.innerWidth < 768)
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+
+  // Main islands fill the frame; Okinawa gets its own inset (top-left, over the Sea of Japan).
+  const { mainProj, insetProj } = useMemo(() => {
+    const mainProj = geoMercator().fitExtent(
+      [[24, 24], [W - 24, H - 24]],
+      { type: 'MultiPoint', coordinates: [[129.3, 31.0], [145.9, 45.55]] }
+    )
+    const insetProj = geoMercator().fitExtent(
+      [[INSET.x + 10, INSET.y + 22], [INSET.x + INSET.w - 10, INSET.y + INSET.h - 10]],
+      { type: 'MultiPoint', coordinates: [[126.6, 26.05], [128.35, 26.9]] }
+    )
+    return { mainProj, insetProj }
+  }, [])
+
+  const shapes = useMemo<PrefShape[]>(() => {
+    if (!features) return []
+    return features.map(f => {
+      const pref = resolvePrefecture(f.properties.nam)
+      const name = pref?.en ?? f.properties.nam
+      const isOkinawa = name === 'Okinawa'
+      const proj: GeoProjection = isOkinawa ? insetProj : mainProj
+      const path = geoPath(proj)
+      const main = mainPolygon(f, path)
+      const [[x0, y0], [x1, y1]] = path.bounds(main)
+      const w = Math.max(W / 7, Math.max(x1 - x0, (y1 - y0) * (W / H)) * 1.7)
+      return {
+        name,
+        ja: pref?.ja ?? f.properties.nam_ja,
+        d: path(f) ?? '',
+        isOkinawa,
+        target: [(x0 + x1) / 2, (y0 + y1) / 2, w] as View,
+        anchor: geoCentroid(main) as [number, number],
+      }
+    })
+  }, [features, mainProj, insetProj])
+
+  const shapeByName = useMemo(() => new Map(shapes.map(s => [s.name, s])), [shapes])
+
+  // One marker per unique mountain; unknown coordinates fall back to the prefecture centre.
+  const markers = useMemo(() => {
+    const unique = new Map<string, JourneyMountain>()
+    for (const a of adventures) for (const m of a.mountains) if (!unique.has(m.id)) unique.set(m.id, m)
+
+    const fallbackCount = new Map<string, number>()
+    const out: Array<{ mountain: JourneyMountain; x: number; y: number }> = []
+    for (const m of unique.values()) {
+      const prefShape = shapeByName.get(m.prefectures[0] ?? '')
+      const proj = prefShape?.isOkinawa ? insetProj : mainProj
+      let lngLat: [number, number] | null = m.lat != null && m.lng != null ? [m.lng, m.lat] : null
+      let offset: [number, number] = [0, 0]
+      if (!lngLat && prefShape) {
+        lngLat = prefShape.anchor
+        const n = fallbackCount.get(prefShape.name) ?? 0
+        fallbackCount.set(prefShape.name, n + 1)
+        if (n > 0) {
+          const angle = n * 2.4
+          offset = [Math.cos(angle) * 7 * Math.sqrt(n), Math.sin(angle) * 7 * Math.sqrt(n)]
+        }
+      }
+      if (!lngLat) continue
+      const p = proj(lngLat)
+      if (!p) continue
+      out.push({ mountain: m, x: p[0] + offset[0], y: p[1] + offset[1] })
+    }
+    return out
+  }, [adventures, shapeByName, mainProj, insetProj])
+
+  const flyTo = useCallback((target: View) => {
+    if (animRef.current) cancelAnimationFrame(animRef.current)
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (reduceMotion) {
+      viewRef.current = target
+      setView(target)
+      return
+    }
+    const interp = interpolateZoom(viewRef.current, target)
+    const duration = Math.min(1800, Math.max(750, interp.duration * 0.9))
+    const t0 = performance.now()
+    const step = (now: number) => {
+      const t = Math.min(1, (now - t0) / duration)
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+      const v = interp(eased) as View
+      viewRef.current = v
+      setView(v)
+      if (t < 1) animRef.current = requestAnimationFrame(step)
+    }
+    animRef.current = requestAnimationFrame(step)
+  }, [])
+
+  useEffect(() => () => { if (animRef.current) cancelAnimationFrame(animRef.current) }, [])
+
+  // Camera follows the selection: mountain → prefecture → whole country.
+  useEffect(() => {
+    if (!shapes.length) return
+    const marker = selectedMountainId ? markers.find(m => m.mountain.id === selectedMountainId) : null
+    if (marker) {
+      flyTo([marker.x, marker.y, W / 9])
+    } else if (selectedPrefecture && shapeByName.has(selectedPrefecture)) {
+      flyTo(shapeByName.get(selectedPrefecture)!.target)
+    } else {
+      flyTo(HOME)
+    }
+  }, [selectedPrefecture, selectedMountainId, shapes.length, shapeByName, markers, flyTo])
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
     if (isMobile) return
@@ -67,169 +225,176 @@ export default function JapanMap({
     if (!rect) return
     const cx = (e.clientX - rect.left) / rect.width - 0.5
     const cy = (e.clientY - rect.top) / rect.height - 0.5
-    // Subtle tilt only — max ±4 degrees so the map stays readable
     setTilt({ rx: -cy * 4, ry: cx * 4 })
   }, [isMobile])
 
-  const handleMouseLeave = useCallback(() => {
-    setTilt({ rx: 0, ry: 0 })
-  }, [])
+  const handleEnter = useCallback((n: string) => setHoveredPref(n), [])
+  const handleLeave = useCallback(() => setHoveredPref(null), [])
+  const handlePrefClick = useCallback((n: string) => {
+    onSelectMountain(null)
+    onSelectPrefecture(selectedPrefecture === n ? null : n)
+  }, [onSelectPrefecture, onSelectMountain, selectedPrefecture])
 
-  const getPrefFill = useCallback((normName: string) => {
-    if (selectedPrefecture === normName) return '#4a9f38'
-    if (hoveredPref === normName) return '#6abb54'
-    if (visitedPrefectures.has(normName)) return '#8cc97a'
-    return '#cdc8bd'
-  }, [selectedPrefecture, hoveredPref, visitedPrefectures])
+  const resetAll = useCallback(() => {
+    onSelectPrefecture(null)
+    onSelectMountain(null)
+  }, [onSelectPrefecture, onSelectMountain])
 
-  const getPrefStroke = useCallback((normName: string) => {
-    if (selectedPrefecture === normName) return '#2d7020'
-    if (hoveredPref === normName) return '#4a9f38'
-    if (visitedPrefectures.has(normName)) return '#5a9e48'
-    return '#b8b3a8'
-  }, [selectedPrefecture, hoveredPref, visitedPrefectures])
+  const fillFor = (name: string) => {
+    if (selectedPrefecture === name) return '#4a9f38'
+    if (hoveredPref === name) return visitedPrefectures.has(name) ? '#6abb54' : '#bdb7aa'
+    if (visitedPrefectures.has(name)) return '#8cc97a'
+    return '#d9d4c9'
+  }
+  const strokeFor = (name: string) => {
+    if (selectedPrefecture === name) return '#2d7020'
+    if (visitedPrefectures.has(name)) return '#5a9e48'
+    return '#b3ada0'
+  }
 
-  const uniqueAdventures = uniqueMountainAdventures(adventures)
+  const { k, tx, ty } = viewToTransform(view)
+  const zoomedIn = k > 1.8
+  const hoveredShape = hoveredPref ? shapeByName.get(hoveredPref) : null
+  const selectedShape = selectedPrefecture ? shapeByName.get(selectedPrefecture) : null
 
   return (
     <div
       ref={containerRef}
       className="relative w-full select-none"
-      style={{ perspective: '1800px', cursor: 'default' }}
+      style={{ perspective: '1800px' }}
       onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
+      onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
     >
-      {/* 3D-tilted map layer — subtle tilt only */}
       <div
         style={{
           transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
           transition: 'transform 0.15s ease-out',
-          transformStyle: 'preserve-3d',
         }}
       >
-        <ComposableMap
-          projection="geoMercator"
-          projectionConfig={{ center: [136.5, 36.5], scale: 2400 }}
-          width={800}
-          height={900}
-          style={{ width: '100%', height: 'auto' }}
-        >
-          {/* Light ocean background */}
-          <rect x={0} y={0} width={800} height={900} fill="#d4e8f4" />
+        <svg viewBox={`0 0 ${W} ${H}`} className="block w-full h-auto" role="img" aria-label="日本地図">
+          <defs>
+            <radialGradient id="mj-ocean" cx="55%" cy="45%" r="75%">
+              <stop offset="0%" stopColor="#e4f0f7" />
+              <stop offset="100%" stopColor="#c9dfec" />
+            </radialGradient>
+            <filter id="mj-relief" x="-5%" y="-5%" width="110%" height="110%">
+              <feDropShadow dx="2" dy="4" stdDeviation="3" floodColor="#3b4a3a" floodOpacity="0.22" />
+            </filter>
+          </defs>
 
-          <Geographies geography={GEO_URL}>
-            {({ geographies }) =>
-              geographies.map(geo => {
-                const rawName: string = geo.properties?.nam || ''
-                const normName = normalizePrefName(rawName)
-                const isVisited = visitedPrefectures.has(normName)
-                return (
-                  <Geography
-                    key={geo.rsmKey}
-                    geography={geo}
-                    fill={getPrefFill(normName)}
-                    stroke={getPrefStroke(normName)}
-                    strokeWidth={isVisited ? 0.8 : 0.5}
-                    style={{ outline: 'none', cursor: 'pointer' }}
-                    onMouseEnter={() => setHoveredPref(normName)}
-                    onMouseLeave={() => setHoveredPref(null)}
-                    onClick={() =>
-                      onSelectPrefecture(selectedPrefecture === normName ? null : normName)
-                    }
-                  />
-                )
-              })
-            }
-          </Geographies>
+          <rect x={0} y={0} width={W} height={H} fill="url(#mj-ocean)" onClick={resetAll} />
 
-          {/* Mountain markers */}
-          {uniqueAdventures.map(adv => {
-            const mt = adv.mountain!
+          {/* Camera */}
+          <g transform={`translate(${tx},${ty}) scale(${k})`}>
+            {/* Okinawa inset frame */}
+            <rect
+              x={INSET.x} y={INSET.y} width={INSET.w} height={INSET.h} rx={8}
+              fill="rgba(255,255,255,0.35)" stroke="rgba(0,0,0,0.12)" strokeWidth={0.8}
+              vectorEffect="non-scaling-stroke"
+            />
+            <text x={INSET.x + 10} y={INSET.y + 16} fontSize={10} fill="#8a8578">沖縄県</text>
+
+            <g filter="url(#mj-relief)">
+              {shapes.map(s => (
+                <PrefPath
+                  key={s.name}
+                  shape={s}
+                  fill={fillFor(s.name)}
+                  stroke={strokeFor(s.name)}
+                  onEnter={handleEnter}
+                  onLeave={handleLeave}
+                  onClick={handlePrefClick}
+                />
+              ))}
+            </g>
+          </g>
+
+          {/* Markers stay a constant on-screen size while the camera zooms */}
+          {markers.map(({ mountain: mt, x, y }) => {
+            const sx = x * k + tx
+            const sy = y * k + ty
             const isSelected = selectedMountainId === mt.id
-            const isHovered = hoveredMtId === mt.id
-            const active = isSelected || isHovered
-
+            const active = isSelected || hoveredMtId === mt.id
+            const s = active ? 1.35 : 1
             return (
-              <Marker
+              <g
                 key={mt.id}
-                coordinates={[mt.lng, mt.lat]}
-                onClick={() => onSelectMountain(isSelected ? null : mt.id)}
+                transform={`translate(${sx},${sy})`}
+                style={{ cursor: 'pointer' }}
                 onMouseEnter={() => setHoveredMtId(mt.id)}
                 onMouseLeave={() => setHoveredMtId(null)}
-                style={{ cursor: 'pointer' }}
+                onClick={e => {
+                  e.stopPropagation()
+                  onSelectMountain(isSelected ? null : mt.id)
+                }}
               >
-                {/* Glow ring when active */}
-                {active && (
-                  <circle
-                    r={12}
-                    fill="rgba(217,119,6,0.15)"
-                    stroke="rgba(217,119,6,0.4)"
-                    strokeWidth={1}
-                  />
+                <circle r={14} fill="transparent" />
+                {isSelected && (
+                  <circle r={10} fill="none" stroke="#d97706" strokeWidth={1.5}>
+                    <animate attributeName="r" from="6" to="18" dur="1.6s" repeatCount="indefinite" />
+                    <animate attributeName="opacity" from="0.8" to="0" dur="1.6s" repeatCount="indefinite" />
+                  </circle>
                 )}
-                {/* Peak triangle */}
-                <path
-                  d={`M0,${active ? -9 : -7} L${active ? -5 : -4},0 L${active ? 5 : 4},0 Z`}
-                  fill={active ? '#b45309' : '#d97706'}
-                  style={{ transition: 'all 0.15s ease' }}
-                />
-                {/* Base dot */}
-                <circle
-                  r={active ? 2.5 : 2}
-                  fill={active ? '#92400e' : '#b45309'}
-                  cy={1}
-                />
-                {/* Label on hover/select */}
-                {active && (
-                  <text
-                    textAnchor="middle"
-                    y={-14}
-                    style={{
-                      fontSize: '7.5px',
-                      fill: '#78350f',
-                      fontFamily: 'Georgia, serif',
-                      fontWeight: 'bold',
-                      pointerEvents: 'none',
-                    }}
-                  >
-                    {mt.name}
-                  </text>
+                <g transform={`scale(${s})`} style={{ transition: 'transform 0.15s ease' }}>
+                  <path d="M0,-11 L-6.5,0 L6.5,0 Z" fill={active ? '#b45309' : '#d97706'} stroke="#fff" strokeWidth={1.2} strokeLinejoin="round" />
+                  <path d="M0,-11 L-2.4,-7 L-0.6,-7.6 L0.8,-6.6 L2.4,-7 Z" fill="#fff" opacity={0.9} />
+                </g>
+                {(active || zoomedIn) && (
+                  <g transform="translate(0,-17)" pointerEvents="none">
+                    <text
+                      textAnchor="middle"
+                      fontSize={11}
+                      fontWeight={600}
+                      fill="#78350f"
+                      stroke="#fffdf7"
+                      strokeWidth={3}
+                      paintOrder="stroke"
+                    >
+                      {mt.nameJP ? `${mt.name}（${mt.nameJP}）` : mt.name}
+                    </text>
+                  </g>
                 )}
-              </Marker>
+              </g>
             )
           })}
-        </ComposableMap>
+        </svg>
       </div>
 
-      {/* Prefecture tooltip */}
-      {hoveredPref && !selectedPrefecture && (
-        <div
-          className="absolute bottom-3 left-3 text-xs px-3 py-1.5 rounded-full pointer-events-none"
-          style={{
-            background: 'rgba(255,255,255,0.9)',
-            border: '1px solid rgba(0,0,0,0.1)',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-          }}
-        >
-          <span className="text-gray-800 font-medium">{hoveredPref}</span>
-          {visitedPrefectures.has(hoveredPref) && (
-            <span className="ml-2 text-green-600">● 訪問済み</span>
-          )}
+      {!features && (
+        <div className="absolute inset-0 flex items-center justify-center text-gray-400 text-sm animate-pulse">
+          地図を読み込み中…
         </div>
       )}
 
-      {/* Reset hint */}
-      {selectedPrefecture && (
-        <button
-          onClick={() => { onSelectPrefecture(null); onSelectMountain(null) }}
-          className="absolute top-3 right-3 text-xs px-3 py-1.5 rounded-full transition-colors"
-          style={{
-            background: 'rgba(255,255,255,0.9)',
-            border: '1px solid rgba(0,0,0,0.1)',
-            color: '#374151',
-          }}
+      {/* Selected prefecture chip */}
+      {selectedShape && (
+        <div
+          className="absolute top-3 left-3 px-3 py-1.5 rounded-full text-sm pointer-events-none"
+          style={{ background: 'rgba(255,255,255,0.92)', border: '1px solid rgba(0,0,0,0.08)', boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}
         >
-          ← リセット
+          <span className="text-gray-900 font-medium">{selectedShape.ja}</span>
+          <span className="text-gray-400 ml-1.5 text-xs">{selectedShape.name}</span>
+        </div>
+      )}
+
+      {/* Hover tooltip */}
+      {hoveredShape && hoveredShape.name !== selectedPrefecture && (
+        <div
+          className="absolute bottom-3 left-3 text-xs px-3 py-1.5 rounded-full pointer-events-none"
+          style={{ background: 'rgba(255,255,255,0.92)', border: '1px solid rgba(0,0,0,0.08)', boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}
+        >
+          <span className="text-gray-800 font-medium">{hoveredShape.ja}</span>
+          {visitedPrefectures.has(hoveredShape.name) && <span className="ml-2 text-green-600">● 訪問済み</span>}
+        </div>
+      )}
+
+      {(selectedPrefecture || selectedMountainId) && (
+        <button
+          onClick={resetAll}
+          className="absolute top-3 right-3 text-xs px-3 py-1.5 rounded-full transition-colors hover:bg-white"
+          style={{ background: 'rgba(255,255,255,0.9)', border: '1px solid rgba(0,0,0,0.1)', color: '#374151' }}
+        >
+          ← 全体を表示
         </button>
       )}
     </div>

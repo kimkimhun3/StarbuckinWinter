@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import dynamic from 'next/dynamic'
 import type { MountainAdventure } from '@/lib/mountain-resolver'
+import { prefectureJa } from '@/lib/prefectures'
 import StatsBar from './StatsBar'
 import SidePanel from './SidePanel'
 
@@ -114,7 +115,7 @@ export default function MountainJourneySection() {
 
           {stats.topPrefecture && (
             <p className="text-gray-400 text-xs mt-3">
-              最多の冒険: <span className="text-green-600 font-medium">{stats.topPrefecture}</span>
+              いちばん多く登った県: <span className="text-green-600 font-medium">{prefectureJa(stats.topPrefecture)}</span>
             </p>
           )}
         </div>
@@ -213,7 +214,6 @@ export default function MountainJourneySection() {
                   onSelectPrefecture={handleSelectPrefecture}
                   onSelectMountain={handleSelectMountain}
                   visitedPrefectures={visitedPrefectures}
-                  topPrefecture={stats.topPrefecture}
                 />
               ) : (
                 <div className="space-y-3 flex-1">

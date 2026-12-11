@@ -1,12 +1,21 @@
-// Mountain location resolver: matches a blog post to a mountain in the static DB.
-// Rule-based — no external AI API required.
+// Builds the mountain journey purely from post tags:
+//   "Mt.Myogi"  → mountain   (coordinates looked up in the static DB)
+//   "Pref.Gunma" → prefecture
+// Mountains missing from the DB are still returned (lat/lng null) and the
+// map places them at their prefecture's centre.
 
-import { MOUNTAINS, MOUNTAIN_BY_ALT_NAME, type Mountain } from './mountain-db'
+import { MOUNTAINS, type Mountain } from './mountain-db'
+import { resolvePrefecture } from './prefectures'
 
-export interface MountainMatch {
-  mountain: Mountain
-  confidence: number  // higher is better
-  matchedTerm: string
+export interface JourneyMountain {
+  id: string
+  name: string
+  nameJP: string | null
+  elevation: number | null
+  range: string | null
+  prefectures: string[]
+  lat: number | null
+  lng: number | null
 }
 
 export interface MountainAdventure {
@@ -19,140 +28,93 @@ export interface MountainAdventure {
     createdAt: string
     tags: string[]
   }
-  mountain: Mountain | null
-  prefecture: string | null
-  confidence: number
+  mountains: JourneyMountain[]
+  prefectures: string[]
 }
 
-/** Split "English Title | 日本語タイトル" into parts */
-function splitBilingualTitle(title: string): string[] {
-  for (const sep of ['|', '/', ' - ']) {
-    if (title.includes(sep)) return title.split(sep).map(s => s.trim())
-  }
-  return [title]
-}
-
-/** Normalize text for name matching */
-function normalize(text: string): string {
-  return text
+// "Mt. Myogi-san" → "myogi", "Yarigatake" → "yari", "Asamayama" → "asama"
+function mountainKey(raw: string): string {
+  const base = raw
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
-    .replace(/[・。、！？「」『』【】〔〕〈〉《》（）()[\]{},.!?;:'"]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+    .replace(/^(mt\.?|mount)\s*/, '')
+    .replace(/[\s\-_.'’]/g, '')
+    .replace(/ou/g, 'o')
+  const stripped = base.replace(/(gatake|gadake|dake|take|yama|san|zan)$/, '')
+  return stripped || base
 }
 
-/** Extract prefecture from post tags — tags use "Pref.Nagano" format */
-export function extractPrefecture(tags: string[]): string | null {
-  for (const tag of tags) {
-    if (tag.toLowerCase().startsWith('pref.')) {
-      return tag.slice(5).trim() // strip "Pref." prefix
-    }
+const MOUNTAIN_INDEX = new Map<string, Mountain[]>()
+for (const m of MOUNTAINS) {
+  const keys = new Set([m.id, m.name, ...m.altNames].map(mountainKey))
+  for (const k of keys) {
+    const list = MOUNTAIN_INDEX.get(k) ?? []
+    list.push(m)
+    MOUNTAIN_INDEX.set(k, list)
   }
-  return null
 }
 
-/** Extract mountain name from post tags — tags use "Mt.Hakuba" format */
-export function extractMountainTag(tags: string[]): string | null {
-  for (const tag of tags) {
-    if (tag.toLowerCase().startsWith('mt.')) {
-      return tag.slice(3).trim() // strip "Mt." prefix
-    }
+function isMountainTag(tag: string): boolean {
+  return /^(mt\.|mount\s)/i.test(tag.trim())
+}
+
+function isPrefectureTag(tag: string): boolean {
+  return /^pref\./i.test(tag.trim())
+}
+
+function displayName(tag: string): string {
+  return tag.trim().replace(/^(mt\.|mount\s)\s*/i, 'Mt. ')
+}
+
+export function extractPrefectures(tags: string[]): string[] {
+  const out: string[] = []
+  for (const t of tags) {
+    if (!isPrefectureTag(t)) continue
+    const p = resolvePrefecture(t)
+    const name = p?.en ?? t.trim().slice(5).trim()
+    if (name && !out.includes(name)) out.push(name)
   }
-  return null
+  return out
 }
 
-/**
- * Find the best-matching mountain for a post.
- * Priority: title match → excerpt match → content match.
- * Prefecture tag is used to break ties and boost scores.
- */
-export function resolvePostMountain(post: {
-  title: string
-  excerpt: string | null
-  content: string
-  tags: string[]
-}): MountainMatch | null {
-  const titleParts = splitBilingualTitle(post.title)
-  const titleText = normalize(titleParts.join(' '))
-  const excerptText = normalize(post.excerpt || '')
-  const contentText = normalize(post.content.slice(0, 1500))
+function resolveMountainTag(tag: string, postPrefs: string[]): JourneyMountain {
+  const key = mountainKey(tag)
+  const candidates = MOUNTAIN_INDEX.get(key) ?? []
+  // Only trust a DB hit that agrees with the post's prefecture tags.
+  const match = postPrefs.length
+    ? candidates.find(m => m.prefectures.some(p => postPrefs.includes(p)))
+    : candidates[0]
 
-  // All prefecture tags in the post (bare names, lowercase) from "Pref.X" tags
-  const prefTags = post.tags
-    .filter(t => t.toLowerCase().startsWith('pref.'))
-    .map(t => t.slice(5).toLowerCase())
-
-  const candidates: Array<{ mountain: Mountain; score: number; matchedTerm: string }> = []
-
-  for (const mountain of MOUNTAINS) {
-    let bestScore = 0
-    let bestTerm = ''
-
-    const terms = [
-      mountain.nameJP,
-      mountain.name.toLowerCase(),
-      ...mountain.altNames,
-    ]
-
-    for (const term of terms) {
-      const lterm = term.toLowerCase()
-      let score = 0
-
-      // Title match (highest weight — this is the strongest signal)
-      if (titleText.includes(lterm)) {
-        // Extra boost if entire title part matches the mountain
-        const exactTitle = titleParts.some(p => normalize(p) === lterm)
-        score = exactTitle ? 20 : 12
-      }
-      // Excerpt match
-      else if (excerptText && excerptText.includes(lterm)) {
-        score = 7
-      }
-      // Content match (lowest confidence)
-      else if (contentText.includes(lterm)) {
-        score = 3
-      }
-
-      if (score > bestScore) {
-        bestScore = score
-        bestTerm = term
-      }
-    }
-
-    if (bestScore > 0) {
-      // Boost when prefecture tag matches mountain's known prefectures
-      const prefMatch = mountain.prefectures.some(p =>
-        prefTags.some(tag =>
-          p.toLowerCase().includes(tag) || tag.includes(p.toLowerCase())
-        )
-      )
-      if (prefMatch) bestScore += 5
-
-      candidates.push({ mountain, score: bestScore, matchedTerm: bestTerm })
-    }
+  return {
+    id: match?.id ?? `tag-${key}`,
+    name: displayName(tag),
+    nameJP: match?.nameJP ?? null,
+    elevation: match?.elevation ?? null,
+    range: match?.range ?? null,
+    prefectures: postPrefs.length ? postPrefs : match?.prefectures ?? [],
+    lat: match?.lat ?? null,
+    lng: match?.lng ?? null,
   }
-
-  if (candidates.length === 0) return null
-
-  candidates.sort((a, b) => b.score - a.score)
-  const best = candidates[0]
-  return { mountain: best.mountain, confidence: best.score, matchedTerm: best.matchedTerm }
 }
 
-/** Build enriched adventure list from a set of Yama-tagged posts */
 export function buildAdventures(posts: Array<{
   id: string
   title: string
   slug: string
   coverImage: string | null
   excerpt: string | null
-  content: string
   createdAt: Date | string
   tags: string[]
 }>): MountainAdventure[] {
   return posts.map(post => {
-    const match = resolvePostMountain(post)
-    const prefecture = extractPrefecture(post.tags)
+    const prefectures = extractPrefectures(post.tags)
+    const mountains: JourneyMountain[] = []
+    for (const tag of post.tags) {
+      if (!isMountainTag(tag)) continue
+      const m = resolveMountainTag(tag, prefectures)
+      if (!mountains.some(x => x.id === m.id)) mountains.push(m)
+    }
     return {
       post: {
         id: post.id,
@@ -163,49 +125,26 @@ export function buildAdventures(posts: Array<{
         createdAt: typeof post.createdAt === 'string' ? post.createdAt : post.createdAt.toISOString(),
         tags: post.tags,
       },
-      mountain: match?.mountain ?? null,
-      prefecture,
-      confidence: match?.confidence ?? 0,
+      mountains,
+      prefectures,
     }
   })
 }
 
-/** Calculate summary statistics */
 export function calculateStats(adventures: MountainAdventure[]) {
-  // Count unique mountains from "Mt." tags (most reliable source)
-  const mountainTagSet = new Set(
-    adventures.flatMap(a =>
-      a.post.tags
-        .filter(t => t.toLowerCase().startsWith('mt.'))
-        .map(t => t.toLowerCase())
-    )
-  )
-
-  // Count unique prefectures from "Pref." tags only
-  const prefSet = new Set(
-    adventures.flatMap(a =>
-      a.post.tags
-        .filter(t => t.toLowerCase().startsWith('pref.'))
-        .map(t => t.slice(5).trim()) // bare name e.g. "Nagano"
-    )
-  )
-
-  // Count by prefecture for topPrefecture
-  const prefCount: Record<string, number> = {}
+  const mountainIds = new Set(adventures.flatMap(a => a.mountains.map(m => m.id)))
+  const prefCount = new Map<string, number>()
   for (const a of adventures) {
-    if (a.prefecture) {
-      prefCount[a.prefecture] = (prefCount[a.prefecture] || 0) + 1
-    }
+    for (const p of a.prefectures) prefCount.set(p, (prefCount.get(p) ?? 0) + 1)
   }
-
-  const topPrefecture = Object.entries(prefCount).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
+  const topPrefecture = [...prefCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
 
   return {
-    totalMountains: mountainTagSet.size,
-    totalPrefectures: prefSet.size,
+    totalMountains: mountainIds.size,
+    totalPrefectures: prefCount.size,
     totalPosts: adventures.length,
-    visitedPrefectures: Array.from(prefSet),
-    explorationProgress: Math.round((prefSet.size / 47) * 100),
+    visitedPrefectures: [...prefCount.keys()],
+    explorationProgress: Math.round((prefCount.size / 47) * 100),
     topPrefecture,
   }
 }
