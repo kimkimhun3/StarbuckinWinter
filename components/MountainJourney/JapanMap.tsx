@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { geoMercator, geoPath, geoCentroid, type GeoProjection } from 'd3-geo'
 import { interpolateZoom } from 'd3-interpolate'
 import { feature } from 'topojson-client'
+import { presimplify, simplify, quantile } from 'topojson-simplify'
 import type { Topology, GeometryCollection } from 'topojson-specification'
 import type { Feature, MultiPolygon, Polygon } from 'geojson'
 import type { MountainAdventure, JourneyMountain } from '@/lib/mountain-resolver'
@@ -26,13 +27,25 @@ const H = 900
 const HOME: View = [W / 2, H / 2, W]
 const INSET = { x: 20, y: 20, w: 170, h: 150 }
 
-let topoPromise: Promise<PrefFeature[]> | null = null
-function loadPrefectures(): Promise<PrefFeature[]> {
+const STROKE = 0.9
+
+interface PrefGeometry {
+  fine: PrefFeature[]
+  // ~20% of the points: redrawn every frame while the map moves, which phones can't do with the full outline.
+  coarse: PrefFeature[]
+}
+
+let topoPromise: Promise<PrefGeometry> | null = null
+function loadPrefectures(): Promise<PrefGeometry> {
   topoPromise ??= fetch('/japan.topojson')
     .then(r => r.json())
-    .then((topo: Topology<{ japan: GeometryCollection }>) =>
-      (feature(topo, topo.objects.japan) as unknown as { features: PrefFeature[] }).features
-    )
+    .then((topo: Topology<{ japan: GeometryCollection }>) => {
+      const toFeatures = (t: Topology<{ japan: GeometryCollection }>) =>
+        (feature(t, t.objects.japan) as unknown as { features: PrefFeature[] }).features
+      const fine = toFeatures(topo)
+      const pre = presimplify(topo)
+      return { fine, coarse: toFeatures(simplify(pre, quantile(pre, 0.2))) }
+    })
   return topoPromise
 }
 
@@ -74,29 +87,29 @@ interface PrefShape {
   name: string
   ja: string
   d: string
+  dCoarse: string
   isOkinawa: boolean
   target: View
   anchor: [number, number] // lng/lat used for mountains without coordinates
 }
 
 const PrefPath = memo(function PrefPath({
-  shape, fill, stroke, onEnter, onLeave, onClick,
+  shape, fill, stroke, moving, onEnter, onLeave, onClick,
 }: {
   shape: PrefShape
   fill: string
   stroke: string
+  moving: boolean
   onEnter: (n: string) => void
   onLeave: () => void
   onClick: (n: string) => void
 }) {
   return (
     <path
-      d={shape.d}
+      d={moving ? shape.dCoarse : shape.d}
       fill={fill}
       stroke={stroke}
-      strokeWidth={0.8}
-      vectorEffect="non-scaling-stroke"
-      style={{ cursor: 'pointer', transition: 'fill 0.3s ease, stroke 0.3s ease', outline: 'none' }}
+      style={{ cursor: 'pointer', transition: moving ? 'none' : 'fill 0.3s ease, stroke 0.3s ease', outline: 'none' }}
       onMouseEnter={() => onEnter(shape.name)}
       onMouseLeave={onLeave}
       onClick={e => { e.stopPropagation(); onClick(shape.name) }}
@@ -113,11 +126,18 @@ export default function JapanMap({
   onSelectMountain,
 }: JapanMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const [features, setFeatures] = useState<PrefFeature[] | null>(null)
+  const [geometry, setGeometry] = useState<PrefGeometry | null>(null)
+  const features = geometry?.fine ?? null
   const [hoveredPref, setHoveredPref] = useState<string | null>(null)
   const [hoveredMtId, setHoveredMtId] = useState<string | null>(null)
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 })
   const [isMobile, setIsMobile] = useState(false)
+  const [coarsePointer, setCoarsePointer] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const movingRef = useRef(false)
+  const cameraRef = useRef<SVGGElement>(null)
+  const markerEls = useRef(new Map<string, SVGGElement>())
+  const wheelTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [view, setView] = useState<View>(HOME)
   const viewRef = useRef<View>(HOME)
   const animRef = useRef<number | null>(null)
@@ -130,10 +150,11 @@ export default function JapanMap({
   const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
-    loadPrefectures().then(setFeatures).catch(() => setFeatures([]))
+    loadPrefectures().then(setGeometry).catch(() => setGeometry({ fine: [], coarse: [] }))
   }, [])
 
   useEffect(() => {
+    setCoarsePointer(window.matchMedia?.('(pointer: coarse)').matches ?? false)
     const update = () => setIsMobile(window.innerWidth < 768)
     update()
     window.addEventListener('resize', update)
@@ -154,8 +175,9 @@ export default function JapanMap({
   }, [])
 
   const shapes = useMemo<PrefShape[]>(() => {
-    if (!features) return []
-    return features.map(f => {
+    if (!geometry) return []
+    const { fine, coarse } = geometry
+    return fine.map((f, i) => {
       const pref = resolvePrefecture(f.properties.nam)
       const name = pref?.en ?? f.properties.nam
       const isOkinawa = name === 'Okinawa'
@@ -168,12 +190,13 @@ export default function JapanMap({
         name,
         ja: pref?.ja ?? f.properties.nam_ja,
         d: path(f) ?? '',
+        dCoarse: path(coarse[i] ?? f) ?? '',
         isOkinawa,
         target: [(x0 + x1) / 2, (y0 + y1) / 2, w] as View,
         anchor: geoCentroid(main) as [number, number],
       }
     })
-  }, [features, mainProj, insetProj])
+  }, [geometry, mainProj, insetProj])
 
   const shapeByName = useMemo(() => new Map(shapes.map(s => [s.name, s])), [shapes])
 
@@ -205,37 +228,73 @@ export default function JapanMap({
     }
     return out
   }, [adventures, shapeByName, mainProj, insetProj])
+  const markersRef = useRef(markers)
+  markersRef.current = markers
+
+  // Per-frame updates go straight to the DOM; React only re-renders when motion starts and ends.
+  const applyView = useCallback((v: View) => {
+    viewRef.current = v
+    const { k, tx, ty } = viewToTransform(v)
+    const cam = cameraRef.current
+    if (cam) {
+      cam.setAttribute('transform', `translate(${tx},${ty}) scale(${k})`)
+      cam.setAttribute('stroke-width', String(STROKE / k))
+    }
+    for (const m of markersRef.current) {
+      markerEls.current.get(m.mountain.id)?.setAttribute('transform', `translate(${m.x * k + tx},${m.y * k + ty})`)
+    }
+  }, [])
+
+  const beginMotion = useCallback(() => {
+    if (movingRef.current) return
+    movingRef.current = true
+    setMoving(true)
+  }, [])
+
+  const endMotion = useCallback(() => {
+    movingRef.current = false
+    setMoving(false)
+    setView(viewRef.current)
+  }, [])
 
   const flyTo = useCallback((target: View) => {
     if (animRef.current) cancelAnimationFrame(animRef.current)
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     if (reduceMotion) {
-      viewRef.current = target
-      setView(target)
+      applyView(target)
+      endMotion()
       return
     }
     const interp = interpolateZoom(viewRef.current, target)
-    const duration = Math.min(1800, Math.max(750, interp.duration * 0.9))
+    const touch = window.matchMedia?.('(pointer: coarse)').matches
+    const duration = Math.min(touch ? 1200 : 1800, Math.max(650, interp.duration * (touch ? 0.7 : 0.9)))
     const t0 = performance.now()
+    beginMotion()
     const step = (now: number) => {
       const t = Math.min(1, (now - t0) / duration)
       const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
-      const v = interp(eased) as View
-      viewRef.current = v
-      setView(v)
-      if (t < 1) animRef.current = requestAnimationFrame(step)
+      applyView(interp(eased) as View)
+      if (t < 1) {
+        animRef.current = requestAnimationFrame(step)
+      } else {
+        animRef.current = null
+        endMotion()
+      }
     }
     animRef.current = requestAnimationFrame(step)
-  }, [])
+  }, [applyView, beginMotion, endMotion])
 
-  useEffect(() => () => { if (animRef.current) cancelAnimationFrame(animRef.current) }, [])
+  useEffect(() => () => {
+    if (animRef.current) cancelAnimationFrame(animRef.current)
+    if (wheelTimer.current) clearTimeout(wheelTimer.current)
+  }, [])
 
   const setViewNow = useCallback((v: View) => {
     if (animRef.current) cancelAnimationFrame(animRef.current)
     animRef.current = null
-    viewRef.current = v
-    setView(v)
-  }, [])
+    beginMotion()
+    applyView(v)
+  }, [applyView, beginMotion])
 
   const toViewBox = useCallback((clientX: number, clientY: number) => {
     const rect = svgRef.current!.getBoundingClientRect()
@@ -270,13 +329,15 @@ export default function JapanMap({
       const delta = e.deltaY * (e.deltaMode === 1 ? 33 : 1)
       const base = viewRef.current
       setViewNow(zoomAround(base, vx, vy, (W / base[2]) * Math.exp(-delta * 0.002)))
+      if (wheelTimer.current) clearTimeout(wheelTimer.current)
+      wheelTimer.current = setTimeout(endMotion, 160)
     }
     svg.addEventListener('wheel', onWheel, { passive: false })
     return () => {
       svg.removeEventListener('wheel', onWheel)
       if (hintTimer.current) clearTimeout(hintTimer.current)
     }
-  }, [toViewBox, zoomAround, setViewNow])
+  }, [toViewBox, zoomAround, setViewNow, endMotion])
 
   const startGesture = () => {
     const pts = [...pointers.current.values()]
@@ -292,7 +353,7 @@ export default function JapanMap({
     if (e.pointerType === 'touch' && !interactiveRef.current) return
     if (e.button !== 0 && e.pointerType === 'mouse') return
     if (pointers.current.size === 0) moved.current = false
-    if (animRef.current) { cancelAnimationFrame(animRef.current); animRef.current = null }
+    if (animRef.current) { cancelAnimationFrame(animRef.current); animRef.current = null; endMotion() }
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
     startGesture()
   }
@@ -326,7 +387,10 @@ export default function JapanMap({
   const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!pointers.current.delete(e.pointerId)) return
     startGesture()
-    if (pointers.current.size === 0) setDragging(false)
+    if (pointers.current.size === 0) {
+      setDragging(false)
+      if (movingRef.current && !animRef.current) endMotion()
+    }
   }
 
   const zoomBy = (factor: number) => {
@@ -356,7 +420,7 @@ export default function JapanMap({
     setTilt({ rx: -cy * 4, ry: cx * 4 })
   }, [isMobile])
 
-  const handleEnter = useCallback((n: string) => setHoveredPref(n), [])
+  const handleEnter = useCallback((n: string) => { if (!coarsePointer) setHoveredPref(n) }, [coarsePointer])
   const handleLeave = useCallback(() => setHoveredPref(null), [])
   const handlePrefClick = useCallback((n: string) => {
     onSelectMountain(null)
@@ -381,7 +445,8 @@ export default function JapanMap({
     return '#b3ada0'
   }
 
-  const { k, tx, ty } = viewToTransform(view)
+  // viewRef, not `view`: a re-render mid-animation must not snap the camera back.
+  const { k, tx, ty } = viewToTransform(viewRef.current)
   const zoomedIn = k > 1.8
   const hoveredShape = hoveredPref ? shapeByName.get(hoveredPref) : null
   const selectedShape = selectedPrefecture ? shapeByName.get(selectedPrefecture) : null
@@ -390,12 +455,12 @@ export default function JapanMap({
     <div
       ref={containerRef}
       className="relative w-full select-none"
-      style={{ perspective: '1800px' }}
+      style={coarsePointer ? undefined : { perspective: '1800px' }}
       onMouseMove={handleMouseMove}
       onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
     >
       <div
-        style={{
+        style={coarsePointer ? undefined : {
           transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
           transition: 'transform 0.15s ease-out',
         }}
@@ -424,36 +489,39 @@ export default function JapanMap({
               <stop offset="0%" stopColor="#e4f0f7" />
               <stop offset="100%" stopColor="#c9dfec" />
             </radialGradient>
-            <filter id="mj-relief" x="-5%" y="-5%" width="110%" height="110%">
+            <filter id="mj-relief" filterUnits="userSpaceOnUse" x={0} y={0} width={W} height={H}>
               <feDropShadow dx="2" dy="4" stdDeviation="3" floodColor="#3b4a3a" floodOpacity="0.22" />
             </filter>
           </defs>
 
           <rect x={0} y={0} width={W} height={H} fill="url(#mj-ocean)" onClick={resetAll} />
 
+          {/* Relief shadow only at rest on desktop; it is the most expensive thing to repaint. */}
+          <g filter={moving || coarsePointer ? undefined : 'url(#mj-relief)'}>
           {/* Camera */}
-          <g transform={`translate(${tx},${ty}) scale(${k})`}>
+          <g ref={cameraRef} transform={`translate(${tx},${ty}) scale(${k})`} strokeWidth={STROKE / k}>
             {/* Okinawa inset frame */}
             <rect
               x={INSET.x} y={INSET.y} width={INSET.w} height={INSET.h} rx={8}
-              fill="rgba(255,255,255,0.35)" stroke="rgba(0,0,0,0.12)" strokeWidth={0.8}
-              vectorEffect="non-scaling-stroke"
+              fill="rgba(255,255,255,0.35)" stroke="rgba(0,0,0,0.12)"
             />
             <text x={INSET.x + 10} y={INSET.y + 16} fontSize={10} fill="#8a8578">沖縄県</text>
 
-            <g filter="url(#mj-relief)">
+            <g>
               {shapes.map(s => (
                 <PrefPath
                   key={s.name}
                   shape={s}
                   fill={fillFor(s.name)}
                   stroke={strokeFor(s.name)}
+                  moving={moving}
                   onEnter={handleEnter}
                   onLeave={handleLeave}
                   onClick={handlePrefClick}
                 />
               ))}
             </g>
+          </g>
           </g>
 
           {/* Markers stay a constant on-screen size while the camera zooms */}
@@ -466,6 +534,7 @@ export default function JapanMap({
             return (
               <g
                 key={mt.id}
+                ref={el => { if (el) markerEls.current.set(mt.id, el); else markerEls.current.delete(mt.id) }}
                 transform={`translate(${sx},${sy})`}
                 style={{ cursor: 'pointer' }}
                 onMouseEnter={() => setHoveredMtId(mt.id)}
