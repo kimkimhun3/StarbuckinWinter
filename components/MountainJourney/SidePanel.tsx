@@ -13,6 +13,8 @@ interface SidePanelProps {
   onSelectMountain: (id: string | null) => void
   visitedPrefectures: Set<string>
   topPrefecture: string | null
+  /** When true, renders as full-width 4-column grid instead of sidebar list */
+  fullWidth?: boolean
 }
 
 export default function SidePanel({
@@ -23,8 +25,8 @@ export default function SidePanel({
   onSelectMountain,
   visitedPrefectures,
   topPrefecture,
+  fullWidth = false,
 }: SidePanelProps) {
-  // Filter by selected prefecture (or selected mountain)
   const filteredAdventures = useMemo(() => {
     if (selectedMountainId) {
       return adventures.filter(a => a.mountain?.id === selectedMountainId)
@@ -32,8 +34,8 @@ export default function SidePanel({
     if (selectedPrefecture) {
       return adventures.filter(a =>
         a.post.tags.some(t =>
-          t.toLowerCase().replace(/\s*(ken|fu|to|do)\s*/gi, '').trim() ===
-          selectedPrefecture.toLowerCase()
+          t.toLowerCase().startsWith('pref.') &&
+          t.slice(5).trim().toLowerCase() === selectedPrefecture.toLowerCase()
         ) ||
         a.prefecture?.toLowerCase() === selectedPrefecture.toLowerCase()
       )
@@ -41,14 +43,58 @@ export default function SidePanel({
     return adventures
   }, [adventures, selectedPrefecture, selectedMountainId])
 
-  // Get selected mountain details
   const selectedMountain: Mountain | null = useMemo(() => {
     if (!selectedMountainId) return null
     return adventures.find(a => a.mountain?.id === selectedMountainId)?.mountain ?? null
   }, [adventures, selectedMountainId])
 
   const prefList = Array.from(visitedPrefectures).sort()
+  const isFiltered = !!(selectedPrefecture || selectedMountainId)
 
+  // ── Full-width "All Adventures" grid (shown below map when nothing selected) ──
+  if (fullWidth && !isFiltered) {
+    return (
+      <div>
+        {/* Prefecture pills */}
+        {prefList.length > 0 && (
+          <div className="mb-6">
+            <p className="text-gray-500 text-xs uppercase tracking-widest mb-3 font-medium">訪れた都道府県</p>
+            <div className="flex flex-wrap gap-2">
+              {prefList.map(p => (
+                <button
+                  key={p}
+                  onClick={() => onSelectPrefecture(p)}
+                  className="text-xs px-3 py-1.5 rounded-full transition-colors font-medium"
+                  style={{
+                    background: 'rgba(34,197,94,0.08)',
+                    color: '#16a34a',
+                    border: '1px solid rgba(34,197,94,0.25)',
+                  }}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {adventures.length === 0 ? (
+          <div className="text-center py-16">
+            <div className="text-5xl mb-4">⛰️</div>
+            <p className="text-gray-400 text-sm">まだ記録がありません</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6">
+            {adventures.map(adv => (
+              <BlogPreviewCard key={adv.post.id} adventure={adv} compact={false} />
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // ── Sidebar list (filtered or narrow mode) ──
   return (
     <div className="flex flex-col h-full" style={{ minHeight: 0 }}>
       {/* Header */}
@@ -56,24 +102,24 @@ export default function SidePanel({
         {selectedMountain ? (
           <>
             <div className="flex items-center gap-2 mb-1">
-              <div className="w-2 h-2 rounded-full bg-amber-400" style={{ boxShadow: '0 0 8px #f4a843' }} />
-              <span className="text-amber-400 text-xs uppercase tracking-widest font-medium">Mountain</span>
+              <div className="w-2 h-2 rounded-full bg-amber-500" />
+              <span className="text-amber-600 text-xs uppercase tracking-widest font-medium">山</span>
             </div>
-            <h3 className="text-white text-xl font-light">{selectedMountain.name}</h3>
-            <p className="text-white/40 text-sm" style={{ fontFamily: "'Noto Serif JP', serif" }}>
+            <h3 className="text-gray-900 text-xl font-light">{selectedMountain.name}</h3>
+            <p className="text-gray-500 text-sm" style={{ fontFamily: "'Noto Serif JP', serif" }}>
               {selectedMountain.nameJP}
             </p>
             <div className="flex flex-wrap gap-2 mt-2 text-xs">
-              <span className="bg-white/5 text-white/60 px-2 py-0.5 rounded-full">
+              <span className="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">
                 ↑ {selectedMountain.elevation.toLocaleString()}m
               </span>
               {selectedMountain.range && (
-                <span className="bg-white/5 text-white/60 px-2 py-0.5 rounded-full">
+                <span className="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">
                   {selectedMountain.range}
                 </span>
               )}
               {selectedMountain.prefectures.map(p => (
-                <span key={p} className="bg-green-900/40 text-green-400 px-2 py-0.5 rounded-full">
+                <span key={p} className="bg-green-50 text-green-700 px-2 py-0.5 rounded-full border border-green-200">
                   {p}
                 </span>
               ))}
@@ -82,22 +128,22 @@ export default function SidePanel({
         ) : selectedPrefecture ? (
           <>
             <div className="flex items-center gap-2 mb-1">
-              <div className="w-2 h-2 rounded-full bg-green-400" style={{ boxShadow: '0 0 8px #4ade80' }} />
-              <span className="text-green-400 text-xs uppercase tracking-widest font-medium">Prefecture</span>
+              <div className="w-2 h-2 rounded-full bg-green-500" />
+              <span className="text-green-600 text-xs uppercase tracking-widest font-medium">都道府県</span>
             </div>
-            <h3 className="text-white text-xl font-light">{selectedPrefecture}</h3>
-            <p className="text-white/40 text-sm mt-0.5">
-              {filteredAdventures.length} adventure{filteredAdventures.length !== 1 ? 's' : ''} here
+            <h3 className="text-gray-900 text-xl font-light">{selectedPrefecture}</h3>
+            <p className="text-gray-500 text-sm mt-0.5">
+              {filteredAdventures.length}件の記録
             </p>
           </>
         ) : (
           <>
             <div className="flex items-center gap-2 mb-1">
               <div className="w-2 h-2 rounded-full bg-green-500" />
-              <span className="text-green-400 text-xs uppercase tracking-widest font-medium">All Adventures</span>
+              <span className="text-green-600 text-xs uppercase tracking-widest font-medium">すべての記録</span>
             </div>
-            <p className="text-white/40 text-sm">
-              {adventures.length} Yama post{adventures.length !== 1 ? 's' : ''} · Click a prefecture or marker to filter
+            <p className="text-gray-500 text-sm">
+              {adventures.length}件 · 都道府県またはマーカーを選択してフィルター
             </p>
           </>
         )}
@@ -106,7 +152,7 @@ export default function SidePanel({
       {/* Visited prefectures pills */}
       {!selectedPrefecture && !selectedMountainId && visitedPrefectures.size > 0 && (
         <div className="mb-4">
-          <p className="text-white/30 text-[10px] uppercase tracking-widest mb-2">Explored prefectures</p>
+          <p className="text-gray-400 text-[10px] uppercase tracking-widest mb-2">訪れた都道府県</p>
           <div className="flex flex-wrap gap-1.5">
             {prefList.map(p => (
               <button
@@ -114,9 +160,9 @@ export default function SidePanel({
                 onClick={() => onSelectPrefecture(p)}
                 className="text-xs px-2.5 py-1 rounded-full transition-colors"
                 style={{
-                  background: 'rgba(74,222,128,0.1)',
-                  color: 'rgba(74,222,128,0.8)',
-                  border: '1px solid rgba(74,222,128,0.2)',
+                  background: 'rgba(34,197,94,0.08)',
+                  color: '#16a34a',
+                  border: '1px solid rgba(34,197,94,0.2)',
                 }}
               >
                 {p}
@@ -131,19 +177,19 @@ export default function SidePanel({
         className="flex-1 overflow-y-auto space-y-3 pr-1"
         style={{
           scrollbarWidth: 'thin',
-          scrollbarColor: 'rgba(255,255,255,0.1) transparent',
+          scrollbarColor: 'rgba(0,0,0,0.1) transparent',
         }}
       >
         {filteredAdventures.length === 0 ? (
           <div className="text-center py-8">
-            <div className="text-white/20 text-4xl mb-3">⛰</div>
-            <p className="text-white/30 text-sm">No Yama posts yet for this area.</p>
+            <div className="text-gray-300 text-4xl mb-3">⛰</div>
+            <p className="text-gray-400 text-sm">この地域の記録はまだありません</p>
             {selectedPrefecture && (
               <button
                 onClick={() => onSelectPrefecture(null)}
-                className="mt-3 text-green-400 text-xs hover:text-green-300 transition-colors"
+                className="mt-3 text-green-600 text-xs hover:text-green-700 transition-colors"
               >
-                Show all adventures
+                すべての記録を表示
               </button>
             )}
           </div>
@@ -155,12 +201,12 @@ export default function SidePanel({
       </div>
 
       {/* Back button when filtered */}
-      {(selectedPrefecture || selectedMountainId) && (
+      {isFiltered && (
         <button
           onClick={() => { onSelectPrefecture(null); onSelectMountain(null) }}
-          className="mt-3 text-white/30 hover:text-white/70 text-xs text-left transition-colors"
+          className="mt-3 text-gray-400 hover:text-gray-700 text-xs text-left transition-colors"
         >
-          ← Show all adventures
+          ← すべての記録を表示
         </button>
       )}
     </div>

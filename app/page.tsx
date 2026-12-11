@@ -16,11 +16,11 @@ export default function HomePage() {
     <main className="bg-[#F5F1E8]">
       <Hero />
       <HousesSection />
+      <MountainJourneySection />
       <IntroSection />
       <ProfilesSection />
       <MomentSection />
       <RandomMessageSection />
-      <MountainJourneySection />
       <SchoolSection />
       <Footer />
     </main>

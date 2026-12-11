@@ -41,11 +41,22 @@ function normalize(text: string): string {
     .trim()
 }
 
-/** Extract prefecture from post tags (excluding 'yama') */
+/** Extract prefecture from post tags — tags use "Pref.Nagano" format */
 export function extractPrefecture(tags: string[]): string | null {
-  const skip = new Set(['yama', 'japan', 'hiking', 'mountain', 'nature', 'travel', 'photography'])
   for (const tag of tags) {
-    if (!skip.has(tag.toLowerCase())) return tag
+    if (tag.toLowerCase().startsWith('pref.')) {
+      return tag.slice(5).trim() // strip "Pref." prefix
+    }
+  }
+  return null
+}
+
+/** Extract mountain name from post tags — tags use "Mt.Hakuba" format */
+export function extractMountainTag(tags: string[]): string | null {
+  for (const tag of tags) {
+    if (tag.toLowerCase().startsWith('mt.')) {
+      return tag.slice(3).trim() // strip "Mt." prefix
+    }
   }
   return null
 }
@@ -66,10 +77,10 @@ export function resolvePostMountain(post: {
   const excerptText = normalize(post.excerpt || '')
   const contentText = normalize(post.content.slice(0, 1500))
 
-  // All prefecture tags in the post (lowercase)
+  // All prefecture tags in the post (bare names, lowercase) from "Pref.X" tags
   const prefTags = post.tags
-    .filter(t => t.toLowerCase() !== 'yama')
-    .map(t => t.toLowerCase())
+    .filter(t => t.toLowerCase().startsWith('pref.'))
+    .map(t => t.slice(5).toLowerCase())
 
   const candidates: Array<{ mountain: Mountain; score: number; matchedTerm: string }> = []
 
@@ -161,14 +172,25 @@ export function buildAdventures(posts: Array<{
 
 /** Calculate summary statistics */
 export function calculateStats(adventures: MountainAdventure[]) {
-  const mountainIds = new Set(
-    adventures.filter(a => a.mountain && a.confidence >= 5).map(a => a.mountain!.id)
-  )
-  const prefSet = new Set(
-    adventures.flatMap(a => a.post.tags.filter(t => t.toLowerCase() !== 'yama'))
+  // Count unique mountains from "Mt." tags (most reliable source)
+  const mountainTagSet = new Set(
+    adventures.flatMap(a =>
+      a.post.tags
+        .filter(t => t.toLowerCase().startsWith('mt.'))
+        .map(t => t.toLowerCase())
+    )
   )
 
-  // Count by prefecture
+  // Count unique prefectures from "Pref." tags only
+  const prefSet = new Set(
+    adventures.flatMap(a =>
+      a.post.tags
+        .filter(t => t.toLowerCase().startsWith('pref.'))
+        .map(t => t.slice(5).trim()) // bare name e.g. "Nagano"
+    )
+  )
+
+  // Count by prefecture for topPrefecture
   const prefCount: Record<string, number> = {}
   for (const a of adventures) {
     if (a.prefecture) {
@@ -179,7 +201,7 @@ export function calculateStats(adventures: MountainAdventure[]) {
   const topPrefecture = Object.entries(prefCount).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
 
   return {
-    totalMountains: mountainIds.size,
+    totalMountains: mountainTagSet.size,
     totalPrefectures: prefSet.size,
     totalPosts: adventures.length,
     visitedPrefectures: Array.from(prefSet),

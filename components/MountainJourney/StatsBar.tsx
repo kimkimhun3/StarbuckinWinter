@@ -58,7 +58,7 @@ export default function StatsBar({
   const stats: StatItem[] = [
     {
       value: totalMountains,
-      label: 'Mountains Climbed',
+      label: '登った山',
       icon: (
         <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8}>
           <path d="M3 18L8 8l4 4 4-6 5 12" strokeLinecap="round" strokeLinejoin="round" />
@@ -67,7 +67,7 @@ export default function StatsBar({
     },
     {
       value: totalPrefectures,
-      label: 'Prefectures Visited',
+      label: '訪れた都道府県',
       icon: (
         <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8}>
           <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z" />
@@ -77,7 +77,7 @@ export default function StatsBar({
     },
     {
       value: totalPosts,
-      label: 'Adventure Posts',
+      label: '山の記録',
       icon: (
         <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8}>
           <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" strokeLinejoin="round" />
@@ -86,7 +86,7 @@ export default function StatsBar({
     },
     {
       value: explorationProgress,
-      label: 'Japan Explored',
+      label: '日本探索',
       suffix: '%',
       icon: (
         <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8}>
@@ -104,19 +104,19 @@ export default function StatsBar({
           key={i}
           className="flex flex-col items-center text-center p-4 md:p-5 rounded-xl"
           style={{
-            background: 'rgba(255,255,255,0.04)',
-            border: '1px solid rgba(255,255,255,0.08)',
+            background: 'rgba(255,255,255,0.7)',
+            border: '1px solid rgba(0,0,0,0.07)',
             opacity: inView ? 1 : 0,
             transform: inView ? 'translateY(0)' : 'translateY(16px)',
             transition: `opacity 0.5s ease ${i * 0.1}s, transform 0.5s ease ${i * 0.1}s`,
           }}
         >
-          <div className="text-amber-400/80 mb-2">{stat.icon}</div>
-          <div className="text-3xl md:text-4xl font-light text-white tabular-nums">
+          <div className="text-amber-600 mb-2">{stat.icon}</div>
+          <div className="text-3xl md:text-4xl font-light text-gray-900 tabular-nums">
             {inView ? <AnimatedCounter target={stat.value} /> : '0'}
             {stat.suffix && <span className="text-xl">{stat.suffix}</span>}
           </div>
-          <div className="text-xs text-white/40 mt-1 uppercase tracking-widest">{stat.label}</div>
+          <div className="text-xs text-gray-500 mt-1 tracking-widest">{stat.label}</div>
         </div>
       ))}
     </div>
