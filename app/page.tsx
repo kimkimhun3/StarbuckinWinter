@@ -7,6 +7,7 @@ import ProfilesSection from '@/components/Sections/ProfilesSection'
 import MomentSection from '@/components/Sections/MomentSection'
 import RandomMessageSection from '@/components/Sections/RandomMessageSection'
 import SchoolSection from '@/components/Sections/SchoolSection'
+import MountainJourneySection from '@/components/MountainJourney/MountainJourneySection'
 import Footer from '@/components/Sections/Footer'
 import '@/styles/globals.css'
 
@@ -19,6 +20,7 @@ export default function HomePage() {
       <ProfilesSection />
       <MomentSection />
       <RandomMessageSection />
+      <MountainJourneySection />
       <SchoolSection />
       <Footer />
     </main>
