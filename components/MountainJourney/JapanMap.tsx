@@ -48,6 +48,23 @@ function mainPolygon(f: PrefFeature, path: ReturnType<typeof geoPath>): Feature<
   return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: best } }
 }
 
+const MIN_K = 1
+const MAX_K = 14
+
+// Keep zoom in range and stop the map from being dragged out of the frame.
+function clampView([cx, cy, w]: View): View {
+  const k = Math.min(MAX_K, Math.max(MIN_K, W / w))
+  const vw = W / k
+  const vh = H / k
+  const padX = W * 0.1
+  const padY = H * 0.1
+  return [
+    Math.min(W - vw / 2 + padX, Math.max(vw / 2 - padX, cx)),
+    Math.min(H - vh / 2 + padY, Math.max(vh / 2 - padY, cy)),
+    vw,
+  ]
+}
+
 function viewToTransform([cx, cy, w]: View) {
   const k = W / w
   return { k, tx: W / 2 - cx * k, ty: H / 2 - cy * k }
@@ -104,6 +121,13 @@ export default function JapanMap({
   const [view, setView] = useState<View>(HOME)
   const viewRef = useRef<View>(HOME)
   const animRef = useRef<number | null>(null)
+  const svgRef = useRef<SVGSVGElement>(null)
+  const pointers = useRef(new Map<number, { x: number; y: number; type: string }>())
+  const gesture = useRef<{ x: number; y: number; dist: number; view: View } | null>(null)
+  const moved = useRef(false)
+  const [dragging, setDragging] = useState(false)
+  const [hint, setHint] = useState(false)
+  const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     loadPrefectures().then(setFeatures).catch(() => setFeatures([]))
@@ -206,6 +230,110 @@ export default function JapanMap({
 
   useEffect(() => () => { if (animRef.current) cancelAnimationFrame(animRef.current) }, [])
 
+  const setViewNow = useCallback((v: View) => {
+    if (animRef.current) cancelAnimationFrame(animRef.current)
+    animRef.current = null
+    viewRef.current = v
+    setView(v)
+  }, [])
+
+  const toViewBox = useCallback((clientX: number, clientY: number) => {
+    const rect = svgRef.current!.getBoundingClientRect()
+    return { vx: ((clientX - rect.left) * W) / rect.width, vy: ((clientY - rect.top) * H) / rect.height, scale: W / rect.width }
+  }, [])
+
+  // Zoom so the map point under (vx, vy) stays under the cursor.
+  const zoomAround = useCallback((base: View, vx: number, vy: number, k2: number): View => {
+    const k = W / base[2]
+    const nk = Math.min(MAX_K, Math.max(MIN_K, k2))
+    const mx = base[0] + (vx - W / 2) / k
+    const my = base[1] + (vy - H / 2) / k
+    return clampView([mx - (vx - W / 2) / nk, my - (vy - H / 2) / nk, W / nk])
+  }, [])
+
+  const interactive = !!(selectedPrefecture || selectedMountainId) || W / view[2] > 1.05
+  const interactiveRef = useRef(interactive)
+  interactiveRef.current = interactive
+
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return
+    const onWheel = (e: WheelEvent) => {
+      if (!interactiveRef.current && !e.ctrlKey && !e.metaKey) {
+        setHint(true)
+        if (hintTimer.current) clearTimeout(hintTimer.current)
+        hintTimer.current = setTimeout(() => setHint(false), 1600)
+        return
+      }
+      e.preventDefault()
+      const { vx, vy } = toViewBox(e.clientX, e.clientY)
+      const delta = e.deltaY * (e.deltaMode === 1 ? 33 : 1)
+      const base = viewRef.current
+      setViewNow(zoomAround(base, vx, vy, (W / base[2]) * Math.exp(-delta * 0.002)))
+    }
+    svg.addEventListener('wheel', onWheel, { passive: false })
+    return () => {
+      svg.removeEventListener('wheel', onWheel)
+      if (hintTimer.current) clearTimeout(hintTimer.current)
+    }
+  }, [toViewBox, zoomAround, setViewNow])
+
+  const startGesture = () => {
+    const pts = [...pointers.current.values()]
+    if (!pts.length) { gesture.current = null; return }
+    const x = pts.reduce((s, p) => s + p.x, 0) / pts.length
+    const y = pts.reduce((s, p) => s + p.y, 0) / pts.length
+    const dist = pts.length > 1 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0
+    gesture.current = { x, y, dist, view: viewRef.current }
+  }
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    // On touch screens, leave one-finger swipes to page scrolling until the map is active.
+    if (e.pointerType === 'touch' && !interactiveRef.current) return
+    if (e.button !== 0 && e.pointerType === 'mouse') return
+    if (pointers.current.size === 0) moved.current = false
+    if (animRef.current) { cancelAnimationFrame(animRef.current); animRef.current = null }
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
+    startGesture()
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!pointers.current.has(e.pointerId) || !gesture.current) return
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
+    const pts = [...pointers.current.values()]
+    const x = pts.reduce((s, p) => s + p.x, 0) / pts.length
+    const y = pts.reduce((s, p) => s + p.y, 0) / pts.length
+    const g = gesture.current
+    if (!moved.current) {
+      if (Math.hypot(x - g.x, y - g.y) < 4 && pts.length < 2) return
+      moved.current = true
+      setDragging(true)
+      setTilt({ rx: 0, ry: 0 })
+      // Capture only once it's a real drag, so plain clicks still reach prefectures/markers.
+      svgRef.current?.setPointerCapture(e.pointerId)
+    }
+    const { scale } = toViewBox(x, y)
+    const k0 = W / g.view[2]
+    let next: View = clampView([g.view[0] - ((x - g.x) * scale) / k0, g.view[1] - ((y - g.y) * scale) / k0, g.view[2]])
+    if (pts.length > 1 && g.dist > 0) {
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
+      const { vx, vy } = toViewBox(x, y)
+      next = zoomAround(next, vx, vy, k0 * (dist / g.dist))
+    }
+    setViewNow(next)
+  }
+
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!pointers.current.delete(e.pointerId)) return
+    startGesture()
+    if (pointers.current.size === 0) setDragging(false)
+  }
+
+  const zoomBy = (factor: number) => {
+    const v = viewRef.current
+    flyTo(zoomAround(v, W / 2, H / 2, (W / v[2]) * factor))
+  }
+
   // Camera follows the selection: mountain → prefecture → whole country.
   useEffect(() => {
     if (!shapes.length) return
@@ -220,7 +348,7 @@ export default function JapanMap({
   }, [selectedPrefecture, selectedMountainId, shapes.length, shapeByName, markers, flyTo])
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    if (isMobile) return
+    if (isMobile || pointers.current.size > 0 || W / viewRef.current[2] > 1.05) return
     const rect = containerRef.current?.getBoundingClientRect()
     if (!rect) return
     const cx = (e.clientX - rect.left) / rect.width - 0.5
@@ -238,7 +366,8 @@ export default function JapanMap({
   const resetAll = useCallback(() => {
     onSelectPrefecture(null)
     onSelectMountain(null)
-  }, [onSelectPrefecture, onSelectMountain])
+    flyTo(HOME)
+  }, [onSelectPrefecture, onSelectMountain, flyTo])
 
   const fillFor = (name: string) => {
     if (selectedPrefecture === name) return '#4a9f38'
@@ -271,7 +400,25 @@ export default function JapanMap({
           transition: 'transform 0.15s ease-out',
         }}
       >
-        <svg viewBox={`0 0 ${W} ${H}`} className="block w-full h-auto" role="img" aria-label="日本地図">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${W} ${H}`}
+          className="block w-full h-auto"
+          role="img"
+          aria-label="日本地図"
+          style={{ cursor: dragging ? 'grabbing' : 'grab', touchAction: interactive ? 'none' : 'pan-y' }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onClickCapture={e => {
+            // A drag ends with a click; swallow it so panning never selects/deselects.
+            if (moved.current) {
+              e.stopPropagation()
+              moved.current = false
+            }
+          }}
+        >
           <defs>
             <radialGradient id="mj-ocean" cx="55%" cy="45%" r="75%">
               <stop offset="0%" stopColor="#e4f0f7" />
@@ -388,7 +535,37 @@ export default function JapanMap({
         </div>
       )}
 
-      {(selectedPrefecture || selectedMountainId) && (
+      {/* Zoom controls */}
+      <div
+        className="absolute bottom-3 right-3 flex flex-col overflow-hidden rounded-lg"
+        style={{ background: 'rgba(255,255,255,0.92)', border: '1px solid rgba(0,0,0,0.1)', boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}
+      >
+        <button
+          onClick={() => zoomBy(1.8)}
+          aria-label="ズームイン"
+          className="w-9 h-9 flex items-center justify-center text-gray-700 text-lg hover:bg-gray-100 transition-colors"
+        >
+          +
+        </button>
+        <div className="h-px bg-gray-200" />
+        <button
+          onClick={() => zoomBy(1 / 1.8)}
+          aria-label="ズームアウト"
+          className="w-9 h-9 flex items-center justify-center text-gray-700 text-lg hover:bg-gray-100 transition-colors"
+        >
+          −
+        </button>
+      </div>
+
+      {hint && (
+        <div className="absolute inset-x-0 top-1/2 flex justify-center pointer-events-none">
+          <div className="px-4 py-2 rounded-full text-xs text-white" style={{ background: 'rgba(31,41,55,0.75)' }}>
+            {isMobile ? '県や山をタップすると地図を操作できます' : 'Ctrl（⌘）+ スクロールでズーム・ドラッグで移動'}
+          </div>
+        </div>
+      )}
+
+      {(selectedPrefecture || selectedMountainId || W / view[2] > 1.02 || Math.abs(view[0] - W / 2) > 1 || Math.abs(view[1] - H / 2) > 1) && (
         <button
           onClick={resetAll}
           className="absolute top-3 right-3 text-xs px-3 py-1.5 rounded-full transition-colors hover:bg-white"

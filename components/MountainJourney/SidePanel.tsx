@@ -144,7 +144,7 @@ export default function SidePanel({
       )}
 
       <div
-        className="flex-1 overflow-y-auto space-y-3 pr-1"
+        className="flex-1 overflow-y-auto pr-1"
         style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgba(0,0,0,0.1) transparent' }}
       >
         {filteredAdventures.length === 0 ? (
@@ -153,9 +153,11 @@ export default function SidePanel({
             <p className="text-gray-400 text-sm">この地域の記録はまだありません</p>
           </div>
         ) : (
-          filteredAdventures.map(adv => (
-            <BlogPreviewCard key={adv.post.id} adventure={adv} compact={filteredAdventures.length > 4} />
-          ))
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {filteredAdventures.map(adv => (
+              <BlogPreviewCard key={adv.post.id} adventure={adv} compact />
+            ))}
+          </div>
         )}
       </div>
 

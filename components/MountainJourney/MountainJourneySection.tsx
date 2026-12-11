@@ -139,10 +139,10 @@ export default function MountainJourneySection() {
         </div>
 
         {/* Map + Filtered Side Panel */}
-        <div className="grid grid-cols-1 xl:grid-cols-5 gap-6 xl:gap-8" style={{ minHeight: '560px' }}>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 xl:gap-8" style={{ minHeight: '560px' }}>
           {/* Japan Map — 3 of 5 columns */}
           <div
-            className="xl:col-span-3"
+            className="min-w-0"
             style={{
               opacity: inView ? 1 : 0,
               transform: inView ? 'translateX(0)' : 'translateX(-20px)',
@@ -191,12 +191,12 @@ export default function MountainJourneySection() {
 
           {/* Side Panel — 2 of 5 columns (shown when filtered or in narrow mode) */}
           <div
-            className="xl:col-span-2 flex flex-col"
+            className="min-w-0 flex flex-col"
             style={{
               opacity: inView ? 1 : 0,
               transform: inView ? 'translateX(0)' : 'translateX(20px)',
               transition: 'opacity 0.9s ease 0.3s, transform 0.9s ease 0.3s',
-              maxHeight: '680px',
+              maxHeight: '720px',
             }}
           >
             <div
