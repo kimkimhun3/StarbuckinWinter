@@ -74,8 +74,6 @@ export default function MountainJourneySection() {
     setSelectedMountainId(id)
   }, [])
 
-  const isFiltered = !!(selectedPrefecture || selectedMountainId)
-
   return (
     <section
       ref={sectionRef}
@@ -176,15 +174,15 @@ export default function MountainJourneySection() {
             {/* Map legend */}
             <div className="flex items-center gap-5 mt-3 px-1">
               <div className="flex items-center gap-1.5">
-                <div className="w-3 h-3 rounded-sm bg-green-700/70" />
+                <div className="w-3 h-3 rounded-sm" style={{ background: '#8cc97a' }} />
                 <span className="text-gray-400 text-[10px] tracking-wider">訪問済み</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <div className="w-3 h-3 rounded-sm" style={{ background: '#1a2420' }} />
+                <div className="w-3 h-3 rounded-sm" style={{ background: '#cdc8bd' }} />
                 <span className="text-gray-400 text-[10px] tracking-wider">未訪問</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <div className="w-3 h-3 rounded-full bg-amber-500" style={{ boxShadow: '0 0 5px rgba(245,158,11,0.5)' }} />
+                <div className="w-0 h-0" style={{ borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderBottom: '8px solid #d97706' }} />
                 <span className="text-gray-400 text-[10px] tracking-wider">山</span>
               </div>
             </div>
@@ -227,59 +225,6 @@ export default function MountainJourneySection() {
             </div>
           </div>
         </div>
-
-        {/* Full-width All Adventures grid (always shown below the map) */}
-        {!loading && (
-          <div
-            className="mt-10 md:mt-14"
-            style={{
-              opacity: inView ? 1 : 0,
-              transition: 'opacity 0.9s ease 0.5s',
-            }}
-          >
-            {/* Section sub-header */}
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h3 className="text-gray-900 text-xl font-light" style={{ fontFamily: "'Noto Serif JP', serif" }}>
-                  {isFiltered
-                    ? (selectedPrefecture ? `${selectedPrefecture}の記録` : '山の記録')
-                    : 'すべての記録'}
-                </h3>
-                <p className="text-gray-400 text-sm mt-0.5">
-                  {isFiltered
-                    ? adventures.filter(a =>
-                        selectedMountainId
-                          ? a.mountain?.id === selectedMountainId
-                          : a.post.tags.some(t =>
-                              t.toLowerCase().startsWith('pref.') &&
-                              t.slice(5).trim().toLowerCase() === selectedPrefecture?.toLowerCase()
-                            )
-                      ).length
-                    : adventures.length}件の投稿
-                </p>
-              </div>
-              {isFiltered && (
-                <button
-                  onClick={() => { handleSelectPrefecture(null); handleSelectMountain(null) }}
-                  className="text-gray-400 hover:text-gray-700 text-sm transition-colors"
-                >
-                  ← すべて表示
-                </button>
-              )}
-            </div>
-
-            <SidePanel
-              adventures={adventures}
-              selectedPrefecture={selectedPrefecture}
-              selectedMountainId={selectedMountainId}
-              onSelectPrefecture={handleSelectPrefecture}
-              onSelectMountain={handleSelectMountain}
-              visitedPrefectures={visitedPrefectures}
-              topPrefecture={stats.topPrefecture}
-              fullWidth={true}
-            />
-          </div>
-        )}
 
         {/* Empty state */}
         {!loading && adventures.length === 0 && (
