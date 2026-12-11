@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, useCallback } from 'react'
 import { useAuth } from '@/lib/auth-context'
 import { apiClient } from '@/lib/api-client'
 import ProgressiveContent from '@/components/ProgressiveContent'
@@ -8,6 +8,7 @@ import type { ProgressiveContentHandle } from '@/components/ProgressiveContent'
 import TableOfContents from '@/components/TableOfContents'
 import Link from 'next/link'
 import ShareButton from '@/components/Hero/ShareButton'
+import ImageLightbox from '@/components/ImageLightbox'
 
 // Translation function using Next.js API route with Google Translate (only for content)
 async function translateToJapanese(text: string, mode: 'content' = 'content'): Promise<string> {
@@ -59,6 +60,17 @@ function parseBilingualTitle(title: string): { english: string; japanese: string
     english: title,
     japanese: title
   }
+}
+
+// Extract all images from markdown content
+function extractImages(markdown: string): { src: string; alt: string }[] {
+  const regex = /!\[([^\]]*)\]\(([^)]+)\)/g
+  const images: { src: string; alt: string }[] = []
+  let match
+  while ((match = regex.exec(markdown)) !== null) {
+    images.push({ alt: match[1] || 'Blog image', src: match[2] })
+  }
+  return images
 }
 
 // Helper function to generate slug from text
@@ -208,6 +220,10 @@ export default function BlogPostClient({ slug, initialPost }: BlogPostClientProp
   const [isLoving, setIsLoving] = useState(false)
   const [hasLoved, setHasLoved] = useState(false)
 
+  // Lightbox state
+  const [lightboxImages, setLightboxImages] = useState<{ src: string; alt: string }[]>([])
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+
   // ✅ NEW: Ref to access ProgressiveContent methods
   const progressiveContentRef = useRef<ProgressiveContentHandle>(null)
 
@@ -343,6 +359,18 @@ export default function BlogPostClient({ slug, initialPost }: BlogPostClientProp
       setHasLoved(loved)
     }
   }, [post?.id])
+
+  // Extract images from content for lightbox navigation
+  useEffect(() => {
+    if (post?.content) {
+      setLightboxImages(extractImages(post.content))
+    }
+  }, [post?.content])
+
+  const handleImageClick = useCallback((src: string, alt: string) => {
+    const idx = lightboxImages.findIndex(img => img.src === src)
+    setLightboxIndex(idx >= 0 ? idx : 0)
+  }, [lightboxImages])
 
   const loadRelatedPosts = async (currentPostId: string) => {
     try {
@@ -480,6 +508,16 @@ export default function BlogPostClient({ slug, initialPost }: BlogPostClientProp
 
   return (
     <div className="min-h-screen bg-white">
+      {/* Image Lightbox */}
+      {lightboxIndex !== null && (
+        <ImageLightbox
+          images={lightboxImages}
+          currentIndex={lightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+          onNavigate={setLightboxIndex}
+        />
+      )}
+
       {/* Floating Language Switcher Button - Fixed Bottom Left */}
       <button
         onClick={handleLanguageSwitch}
@@ -692,6 +730,7 @@ export default function BlogPostClient({ slug, initialPost }: BlogPostClientProp
                       content={displayContent}
                       headingIdMap={currentLanguage === 'ja' ? headingIdMap : undefined}
                       chunkSize={200}
+                      onImageClick={handleImageClick}
                     />
                   </div>
                 )}

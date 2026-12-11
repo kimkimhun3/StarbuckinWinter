@@ -9,10 +9,11 @@ import LazyImage from './LazyImage'
 
 interface MarkdownRendererProps {
   content: string
-  headingIdMap?: Map<string, string> // Map of Japanese heading text to English ID
+  headingIdMap?: Map<string, string>
+  onImageClick?: (src: string, alt: string) => void
 }
 
-export default function MarkdownRenderer({ content, headingIdMap }: MarkdownRendererProps) {
+export default function MarkdownRenderer({ content, headingIdMap, onImageClick }: MarkdownRendererProps) {
   const generateSlug = (text: string): string => {
     return text
       .toLowerCase()
@@ -68,22 +69,29 @@ export default function MarkdownRenderer({ content, headingIdMap }: MarkdownRend
           // Images - WITH LAZY LOADING (UPDATED!)
           img: ({ node, ...props }) => {
             const hasCustomSize = props.width || props.height;
-            
+            const src = typeof props.src === 'string' ? props.src : '';
+            const alt = props.alt || 'Blog image';
+
             return (
-              <LazyImage
-                src={typeof props.src === 'string' ? props.src : (props.src ? URL.createObjectURL(props.src) : '')}
-                alt={props.alt || 'Blog image'}
-                width={props.width}
-                height={props.height}
-                className={`rounded-xl shadow-lg object-cover my-8 ${
-                  hasCustomSize ? 'mx-auto' : 'w-full'
-                } h-auto`}
-                style={{
-                  maxWidth: '100%',
-                  width: props.width ? `${props.width}` : undefined,
-                  height: props.height ? `${props.height}` : undefined,
-                }}
-              />
+              <span
+                className={onImageClick ? 'cursor-zoom-in block' : 'block'}
+                onClick={onImageClick ? () => onImageClick(src, alt) : undefined}
+              >
+                <LazyImage
+                  src={src}
+                  alt={alt}
+                  width={props.width}
+                  height={props.height}
+                  className={`rounded-xl shadow-lg object-cover my-8 ${
+                    hasCustomSize ? 'mx-auto' : 'w-full'
+                  } h-auto`}
+                  style={{
+                    maxWidth: '100%',
+                    width: props.width ? `${props.width}` : undefined,
+                    height: props.height ? `${props.height}` : undefined,
+                  }}
+                />
+              </span>
             );
           },
           
