@@ -6,7 +6,8 @@ import MarkdownRenderer from './MarkdownRenderer'
 interface ProgressiveContentProps {
   content: string
   headingIdMap?: Map<string, string>
-  chunkSize?: number // Words per chunk
+  chunkSize?: number
+  onImageClick?: (src: string, alt: string) => void
 }
 
 // ✅ NEW: Export handle type for TypeScript
@@ -16,7 +17,7 @@ export interface ProgressiveContentHandle {
 
 // ✅ CHANGED: Use forwardRef to expose methods
 const ProgressiveContent = forwardRef<ProgressiveContentHandle, ProgressiveContentProps>(
-  ({ content, headingIdMap, chunkSize = 200 }, ref) => {
+  ({ content, headingIdMap, chunkSize = 200, onImageClick }, ref) => {
     const [visibleChunks, setVisibleChunks] = useState(1)
     const [chunks, setChunks] = useState<string[]>([])
     const loadMoreRef = useRef<HTMLDivElement>(null)
@@ -82,9 +83,10 @@ const ProgressiveContent = forwardRef<ProgressiveContentHandle, ProgressiveConte
         {/* Render visible chunks */}
         {chunks.slice(0, visibleChunks).map((chunk, index) => (
           <div key={index}>
-            <MarkdownRenderer 
-              content={chunk} 
-              headingIdMap={index === 0 ? headingIdMap : undefined} // Only apply map to first chunk
+            <MarkdownRenderer
+              content={chunk}
+              headingIdMap={index === 0 ? headingIdMap : undefined}
+              onImageClick={onImageClick}
             />
           </div>
         ))}
